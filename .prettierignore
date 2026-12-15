@@ -3,7 +3,6 @@ node_modules
 
 # 构建输出
 dist
-build
 
 # 静态资源
 *.svg
@@ -18,7 +17,6 @@ build
 package-lock.json
 pnpm-lock.yaml
 yarn.lock
-
 
 # Vite 缓存
 .vite
@@ -35,8 +33,6 @@ yarn.lock
 # svn
 .svn
 
-.scss
-
 # 代码相关配置
 .editorconfig
 .gitignore
@@ -45,3 +41,8 @@ yarn.lock
 
 # 阿里图标库
 src/assets/iconfont/
+
+# Vite 自动生成声明文件
+src/types/auto-imports.d.ts
+src/types/components.d.ts
+.eslintrc-auto-import.json

@@ -1,0 +1,69 @@
+// ==============================================================================
+// 全局语义化明暗主题 CSS 变量表（纯原生 CSS Custom Properties，O(1) 零重匹配开销）
+// 严禁在主题变量中修改盒模型几何属性，保证主题切换全程 Zero Layout Reflow
+// ==============================================================================
+
+:root,
+html[data-theme='light'] {
+  --bg-page: #f5f7fa;
+  --bg-blank: #f5f7fa;
+  --bg-surface: #fff;
+  --bg-surface-muted: #f5f7fa;
+  --bg-surface-hover: #ecf5ff;
+  --bg-elevated: #fff;
+  --bg-input: #fff;
+  --bg-success-soft: #f0f9eb;
+  --bg-danger-soft: #fef0f0;
+  --bg-toggle-track: #edf1f7;
+  --bg-toggle-thumb: #fff;
+  --border-color: #e4e7ed;
+  --border-color-soft: #ebeef5;
+  --border-input: #dcdfe6;
+  --border-accent: #c6e2ff;
+  --border-success-soft: #e1f3d8;
+  --text-primary: #303133;
+  --text-regular: #606266;
+  --text-secondary: #909399;
+  --text-muted: #c0c4cc;
+  --text-success-strong: #2c6e49;
+  --brand-primary: #409eff;
+  --brand-primary-soft: #ecf5ff;
+  --sidebar-bg: #161b26;
+  --sidebar-border: #262f40;
+  --shadow-card: 0 2px 10px rgb(0 0 0 / 6%);
+  --shadow-card-hover: 0 6px 18px rgb(64 158 255 / 10%);
+  --shadow-popup: 0 8px 24px rgb(0 0 0 / 12%);
+  --shadow-toggle-thumb: 0 1px 4px rgb(15 23 42 / 14%);
+}
+
+html[data-theme='dark'] {
+  --bg-page: #141923;
+  --bg-blank: #10151f;
+  --bg-surface: #1c2331;
+  --bg-surface-muted: #242d3d;
+  --bg-surface-hover: #273549;
+  --bg-elevated: #222b3b;
+  --bg-input: #171e2b;
+  --bg-success-soft: rgb(16 185 129 / 14%);
+  --bg-danger-soft: rgb(245 108 108 / 16%);
+  --bg-toggle-track: #242d3d;
+  --bg-toggle-thumb: #334155;
+  --border-color: #2c384c;
+  --border-color-soft: #253042;
+  --border-input: #36455d;
+  --border-accent: #2c5b8f;
+  --border-success-soft: rgb(16 185 129 / 30%);
+  --text-primary: #e8edf5;
+  --text-regular: #b4bfd4;
+  --text-secondary: #8593ab;
+  --text-muted: #5d6b82;
+  --text-success-strong: #6ee7b7;
+  --brand-primary: #409eff;
+  --brand-primary-soft: rgb(64 158 255 / 16%);
+  --sidebar-bg: #101520;
+  --sidebar-border: #222c3f;
+  --shadow-card: 0 4px 16px rgb(0 0 0 / 32%);
+  --shadow-card-hover: 0 8px 22px rgb(0 0 0 / 42%);
+  --shadow-popup: 0 10px 28px rgb(0 0 0 / 48%);
+  --shadow-toggle-thumb: 0 1px 4px rgb(0 0 0 / 40%);
+}

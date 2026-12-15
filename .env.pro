@@ -1,0 +1,6 @@
+VITE_APP_ENV=pro
+VITE_API_BASE_URL=/api
+VITE_AUTH_REFRESH_URL=/auth/refresh
+VITE_ENABLE_AUTH_MOCK=false
+VITE_WS_URL=wss://example.com/ws
+VITE_BUILD_SOURCEMAP=false

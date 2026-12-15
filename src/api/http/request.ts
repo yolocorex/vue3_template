@@ -1,69 +1,66 @@
-/*
- * @Author: yolo
- * @Date: 2025-09-08 15:51:32
- * @LastEditors: yolo
- * @LastEditTime: 2026-05-17 17:00:48
- * @FilePath: /vue3_template/src/api/http/request.ts
- * @Description: axios 请求核心封装
+/**
+ * @module api/http/request
+ * @description 统一请求编排管道：串联参数归一化、多级缓存解析、内外 AbortSignal 合并、
+ * 同页防重与切页取消、可选瞬时故障退避重试、304 降级回退、Blob 错误体解包及业务码校验。
  */
 
-import type { AxiosResponse, AxiosHeaders } from 'axios';
-
-import { httpInstance } from './index';
+import { AxiosHeaders } from 'axios';
+import type { AxiosResponse } from 'axios';
 import type {
+  CacheOptions,
   CommonResponse,
+  CustomizeOpt,
   HttpMethod,
   MyAxiosRequestConfig,
-  CustomizeOpt,
-  CacheOptions,
   Service
 } from './types';
-import { cancelRequest } from './cancel';
-import { cacheRequest } from './cache';
+import { getHttpAdapters, httpInstance } from './client';
+import { cacheRequest, isHttpCacheStrategy } from './cache';
+import { bindExternalAbortSignal, cancelRequest } from './cancel';
+import { HttpError, isCanceledError } from './error';
+
+/** 允许进行瞬时故障自动重试的网关/服务端临时状态码 */
+const RETRYABLE_HTTP_STATUS = new Set([408, 502, 503, 504]);
+
+/** 默认重试基准延迟与最大退避上限（毫秒） */
+const DEFAULT_RETRY_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 30000;
+
+/** 浅克隆请求头，避免拦截器或缓存层原地修改调用方传入的 headers 对象 */
+const cloneHeaders = (
+  headers?: MyAxiosRequestConfig['headers']
+): MyAxiosRequestConfig['headers'] => {
+  if (!headers) return {};
+  if (headers instanceof AxiosHeaders) {
+    return AxiosHeaders.from(headers);
+  }
+  return { ...(headers as Record<string, unknown>) } as MyAxiosRequestConfig['headers'];
+};
 
 /**
- * @description: HTTP 请求封装方法
- *
- * @template: T 返回的数据类型（data）
- * @template: P 返回的业务数据类型，默认 CommonResponse<T>
- * @template: R 请求参数类型（query 或 body），默认 unknown
- * @template: Full 是否返回完整 AxiosResponse，默认 false
- *
- * @param: method 请求地址
- * @param: url 请求地址
- * @param: params 请求参数，可选
- * @param: config axios 请求配置，可选
- * @param: customizeOpt 自定义选项，可控制返回完整响应
- *
- * @returns 当 Full 为 true 时，返回 AxiosResponse；否则返回业务数据 P
+ * 归一化生成实际提交给 Axios 的请求配置（克隆 headers，统一处理 params/data 归属与默认 ignoreLoading）。
  */
-function request<T, P = CommonResponse<T>, R = unknown, Full extends boolean = false>(
+const buildAxiosConfig = <R>(
   method: HttpMethod,
   url: string,
-  params?: R,
-  config?: MyAxiosRequestConfig,
-  customizeOpt?: CustomizeOpt & { fullResponseData?: Full }
-): Promise<Full extends true ? AxiosResponse : P> {
-  // ‼️ 自定义配置参数默认值
+  params: R | undefined,
+  config: MyAxiosRequestConfig | undefined,
+  useBodyForDelete: boolean,
+  signal: AbortSignal
+): MyAxiosRequestConfig => {
   const {
-    fullResponseData = false,
-    handleBusinessCode = true,
-    useBodyForDelete = false,
-    autoCancelRequests = true,
-    httpConditionalCache = 'none',
-    strategy = 'none',
-    ttl = 0
-  } = customizeOpt || {};
-
-  // 创建中止请求操作的控制器
-  const controller = new AbortController();
-  const { ignoreLoading = true } = config || {};
+    ignoreLoading = true,
+    signal: _ignoredExternalSignal,
+    headers,
+    ...restConfig
+  } = config || {};
   const axiosConfig: MyAxiosRequestConfig = {
     url,
     method,
-    ...config,
+    ...restConfig,
+    headers: cloneHeaders(headers),
     ignoreLoading,
-    signal: controller.signal // 传给请求，绑定取消逻辑
+    signal
   };
 
   if (method === 'get' || (method === 'delete' && !useBodyForDelete)) {
@@ -72,107 +69,300 @@ function request<T, P = CommonResponse<T>, R = unknown, Full extends boolean = f
     axiosConfig.data = params;
   }
 
-  // 生成当前路由页面请求唯一 key
-  const cKey = cancelRequest.getRequestKey(axiosConfig);
-  // ✅ 性能优化：请求缓存处理
-  let rule: CacheOptions | null = null;
-  const { newRule, cacheData } = cacheRequest.resolveCache<Full extends true ? AxiosResponse : P>(
-    axiosConfig,
-    strategy,
-    ttl,
-    cKey,
-    httpConditionalCache
+  return axiosConfig;
+};
+
+/** 规范化非负整数重试次数（拦截 NaN / Infinity / 负数，防无限重试风暴） */
+const normalizeRetryCount = (raw: number): number =>
+  Number.isFinite(raw) ? Math.min(10, Math.max(0, Math.floor(raw))) : 0;
+
+/** 规范化重试延迟基准值 */
+const normalizeRetryDelay = (raw: number): number =>
+  Number.isFinite(raw) ? Math.min(MAX_RETRY_DELAY_MS, Math.max(50, raw)) : DEFAULT_RETRY_DELAY_MS;
+
+/**
+ * 判定异常是否属于可安全重试的瞬时故障（排除取消、4xx 业务/鉴权错误）。
+ */
+const isRetryableError = (error: unknown): boolean => {
+  if (isCanceledError(error)) return false;
+  if (error instanceof HttpError) {
+    if (error.kind === 'network') return true;
+    if (error.kind === 'http' && error.status !== undefined) {
+      return RETRYABLE_HTTP_STATUS.has(error.status);
+    }
+  }
+  return false;
+};
+
+/** 响应可取消信号的异步休眠，避免重试等待期间路由已切换仍继续发起请求 */
+const sleepWithSignal = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new HttpError('请求已取消', { kind: 'canceled' }));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new HttpError('请求已取消', { kind: 'canceled' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+/**
+ * 执行底层请求并在显式开启 `retry > 0` 时对瞬时网络/网关故障进行指数退避重试。
+ * 中间失败轮次临时抑制错误弹窗，仅当重试全部耗尽或遇到不可重试错误时由最终失败触发一次提示。
+ */
+async function executeWithRetry<P>(
+  axiosConfig: MyAxiosRequestConfig,
+  maxRetries: number,
+  baseDelayMs: number,
+  signal: AbortSignal
+): Promise<AxiosResponse<P>> {
+  let attempt = 0;
+
+  while (true) {
+    const hasMoreAttempts = attempt < maxRetries;
+    const attemptConfig: MyAxiosRequestConfig = {
+      ...axiosConfig,
+      headers: cloneHeaders(axiosConfig.headers),
+      _retry: false,
+      _loadingStarted: false,
+      _suppressErrorToast: hasMoreAttempts
+    };
+
+    try {
+      return await httpInstance.request<P>(attemptConfig);
+    } catch (error) {
+      if (!hasMoreAttempts || !isRetryableError(error) || signal.aborted) {
+        // 若中间轮次已抑制弹窗但遇到不可重试的错误（如 403/404），此处补弹一次
+        if (
+          hasMoreAttempts &&
+          !axiosConfig.silentError &&
+          !isCanceledError(error) &&
+          error instanceof HttpError &&
+          error.kind !== 'auth'
+        ) {
+          getHttpAdapters().onErrorMessage(error.message);
+        }
+        throw error;
+      }
+      attempt += 1;
+      const delay = Math.min(MAX_RETRY_DELAY_MS, baseDelayMs * Math.pow(2, attempt - 1));
+      await sleepWithSignal(delay, signal);
+    }
+  }
+}
+
+/**
+ * 当 `responseType === 'blob'` 且服务端实际返回 `application/json` 错误体时，
+ * 自动将 Blob 解码为 JSON，避免业务层将报错报文当作正常文件下载。
+ */
+async function unwrapBlobPayload<P>(
+  res: AxiosResponse<P>,
+  responseType?: MyAxiosRequestConfig['responseType']
+): Promise<{ isBinary: boolean; payload: P }> {
+  if (responseType !== 'blob') {
+    return { isBinary: false, payload: res.data };
+  }
+
+  const contentType = res.headers['content-type'];
+  if (typeof contentType === 'string' && contentType.includes('application/json')) {
+    const text = await (res.data as unknown as Blob).text();
+    try {
+      return { isBinary: false, payload: JSON.parse(text) as P };
+    } catch (parseErr) {
+      throw new HttpError('服务端 JSON 响应解析失败', {
+        kind: 'http',
+        status: res.status,
+        raw: parseErr
+      });
+    }
+  }
+
+  return { isBinary: true, payload: res.data };
+}
+
+/** 移除条件验证头以在 304 本地缓存恰被淘汰时发起一次无条件回源 */
+const stripConditionalHeaders = (
+  headers?: MyAxiosRequestConfig['headers']
+): MyAxiosRequestConfig['headers'] => {
+  const cloned = cloneHeaders(headers);
+  if (cloned instanceof AxiosHeaders) {
+    cloned.delete('If-None-Match');
+    cloned.delete('If-Modified-Since');
+    return cloned;
+  }
+  const record = cloned as Record<string, unknown>;
+  delete record['If-None-Match'];
+  delete record['If-Modified-Since'];
+  delete record['if-none-match'];
+  delete record['if-modified-since'];
+  return record as MyAxiosRequestConfig['headers'];
+};
+
+/**
+ * 统一 HTTP 请求编排函数。
+ */
+function request<T, P = CommonResponse<T>, R = unknown, Full extends boolean = false>(
+  method: HttpMethod,
+  url: string,
+  params?: R,
+  config?: MyAxiosRequestConfig,
+  customizeOpt?: CustomizeOpt & { fullResponseData?: Full }
+): Promise<Full extends true ? AxiosResponse : P> {
+  const {
+    fullResponseData = false,
+    handleBusinessCode = true,
+    useBodyForDelete = false,
+    autoCancelRequests = true,
+    dedupe = true,
+    httpConditionalCache = 'none',
+    strategy = 'none',
+    ttl = 0,
+    retry = 0,
+    retryDelay = DEFAULT_RETRY_DELAY_MS
+  } = customizeOpt || {};
+
+  const safeRetries = normalizeRetryCount(retry);
+  const safeRetryDelay = normalizeRetryDelay(retryDelay);
+
+  const controller = new AbortController();
+  const unbindExternalSignal = bindExternalAbortSignal(controller, config?.signal);
+  const axiosConfig = buildAxiosConfig(
+    method,
+    url,
+    params,
+    config,
+    useBodyForDelete,
+    controller.signal
   );
 
-  console.log('缓存数据：', cacheData);
-  if (cacheData) {
-    // 命中缓存，返回缓存数据
-    return new Promise((resolve) => {
-      resolve(cacheData);
-    });
+  // 1. 生成稳定请求指纹并尝试命中本地缓存（防御异常抛出导致外部信号监听器泄漏）
+  let requestKey: string;
+  let newRule: CacheOptions | null;
+  let cacheData: (Full extends true ? AxiosResponse : P) | null;
+
+  try {
+    requestKey = cancelRequest.getRequestKey(axiosConfig);
+    const resolved = cacheRequest.resolveCache<Full extends true ? AxiosResponse : P>(
+      axiosConfig,
+      strategy,
+      ttl,
+      requestKey,
+      httpConditionalCache
+    );
+    newRule = resolved.newRule;
+    cacheData = resolved.cacheData;
+  } catch (err) {
+    unbindExternalSignal();
+    return Promise.reject(
+      err instanceof HttpError
+        ? err
+        : new HttpError('请求参数初始化异常', { kind: 'network', raw: err })
+    );
   }
-  rule = newRule;
 
-  // ✅ 性能优化： 同一页面重复请求上一个接口未响应取消上一个
-  cancelRequest.cancelPreviousRequest(cKey, controller);
+  if (cacheData !== null) {
+    unbindExternalSignal();
+    return Promise.resolve(cacheData);
+  }
 
-  // ✅ 性能优化：切换页面路由取消请求
-  const rKey = `${url}_${Date.now()}`; // 每次路由切换请求 key 都不一样，保证每次路由切换都取消上一个路由的请求
-  cancelRequest.addCurrentRequest(autoCancelRequests, rKey, controller);
+  const activeRule: CacheOptions | null = newRule;
 
-  return httpInstance
-    .request<P>(axiosConfig)
-    .then(async (res) => {
-      if (res.status === 304) {
-        // ✅ 性能优化：http 协商缓存返回 304，即使本地缓存的数据过期但后台内容未变更，仍可直接使用缓存数据
-        return cacheRequest.applyRemoteCache<Full extends true ? AxiosResponse : P>(
-          cKey,
-          rule?.strategy as 'memoryHttpCache' | 'localHttpCache' | 'sessionHttpCache'
+  // 启用 HTTP 协商缓存时放行 304 状态码进入成功分支
+  if (isHttpCacheStrategy(activeRule?.strategy) && !axiosConfig.validateStatus) {
+    axiosConfig.validateStatus = (status) => (status >= 200 && status < 300) || status === 304;
+  }
+
+  // 2. 注册同页防重取消与全量/切页自动取消
+  if (dedupe) {
+    cancelRequest.cancelPreviousRequest(requestKey, controller);
+  }
+  const routeRequestId = cancelRequest.generateRequestId(url);
+  cancelRequest.addCurrentRequest(autoCancelRequests, routeRequestId, controller);
+
+  // 3. 发起请求并执行统一后置解析
+  return executeWithRetry<P>(axiosConfig, safeRetries, safeRetryDelay, controller.signal)
+    .then(async (initialRes) => {
+      let res = initialRes;
+
+      // 304 协商缓存命中：复用本地缓存数据并续期；若极端情况下本地已被 LRU 淘汰，去掉条件头回源一次
+      if (res.status === 304 && isHttpCacheStrategy(activeRule?.strategy)) {
+        const remoteCache = cacheRequest.applyRemoteCache<Full extends true ? AxiosResponse : P>(
+          requestKey,
+          activeRule.strategy,
+          activeRule,
+          res.headers as AxiosHeaders
         );
-      }
-
-      let data = res.data;
-      // 🏷️ 响应数据什么都不做处理全量返回给交互逻辑层
-      if (fullResponseData) return res as Full extends true ? AxiosResponse : never;
-
-      // 🏷️ 判断交互逻辑层是否要处理异常业务 code（默认需要）
-      if (!handleBusinessCode) return data as Full extends true ? never : P;
-
-      const contentType = res.headers['content-type'];
-      // 🏷️ 判断响应数据是文件流二进制数据还是 json 数据
-      if (config?.responseType === 'blob') {
-        if (
-          contentType &&
-          typeof contentType === 'string' &&
-          contentType.includes('application/json')
-        ) {
-          // 响应数据是 json 数据
-          const text = await (data as Blob).text();
-          data = JSON.parse(text);
-        } else {
-          // 向交互逻辑层返回文件流二进制数据
-          return data as Full extends true ? never : P;
+        if (remoteCache !== null) {
+          return remoteCache;
         }
+        const fallbackConfig: MyAxiosRequestConfig = {
+          ...axiosConfig,
+          headers: stripConditionalHeaders(axiosConfig.headers),
+          validateStatus: undefined
+        };
+        res = await httpInstance.request<P>(fallbackConfig);
       }
 
-      if ((data as P & { code?: string }).code === '200') {
-        // ✅ 性能优化四：请求成功后缓存数据
+      if (fullResponseData) {
+        return res as Full extends true ? AxiosResponse : never;
+      }
+
+      if (!handleBusinessCode) {
         cacheRequest.applyLocalCache<P>(
-          cKey,
-          rule as CacheOptions,
+          requestKey,
+          activeRule,
           res.headers as AxiosHeaders,
-          data
+          res.data
         );
-
-        // 🏷️ 业务逻辑处理成功直接返回 data
-        return data as Full extends true ? never : P;
-      } else {
-        // 🏷️ 统一处理异常业务code并提示，交互逻辑层无需提示
-        ElMessage.error((data as P & { message?: string }).message || '请求异常');
-        // 🏷️ 抛出业务错误。若交互逻辑层有业务抛错后的逻辑，在交互逻辑层用catch捕捉异常并写业务代码即可
-        return Promise.reject(new Error((data as P & { message?: string }).message || '请求异常'));
+        return res.data as Full extends true ? never : P;
       }
+
+      const { isBinary, payload } = await unwrapBlobPayload(res, config?.responseType);
+      if (isBinary) {
+        return payload as Full extends true ? never : P;
+      }
+
+      const bizBody = payload as P & { code?: string; message?: string };
+      if (bizBody.code === '200') {
+        cacheRequest.applyLocalCache<P>(
+          requestKey,
+          activeRule,
+          res.headers as AxiosHeaders,
+          payload
+        );
+        return payload as Full extends true ? never : P;
+      }
+
+      const errorMessage = bizBody.message || '请求异常';
+      if (!config?.silentError) {
+        getHttpAdapters().onErrorMessage(errorMessage);
+      }
+      throw new HttpError(errorMessage, {
+        kind: 'business',
+        status: res.status,
+        code: bizBody.code,
+        raw: payload
+      });
     })
     .finally(() => {
-      cancelRequest.removeCurrentRequest(rKey);
+      unbindExternalSignal();
+      cancelRequest.removeCurrentRequest(routeRequestId);
+      if (dedupe) {
+        cancelRequest.removePreviousRequest(requestKey, controller);
+      }
     });
 }
 
-/* axios 封装请求方法使用说明：
-  * 范型参数
-    🟩 T: 接口返回的业务数据结构，例如：获取用户信息 { id: number; name: string; age: number }
-    🟩 R: 默认 unknown。请求参数类型
-    🟩 Full: 泛型布尔值，默认 false。控制返回类型，如果 true 返回 AxiosResponse，否则返回 P
-  * 方法参数
-    🟩 url: string类型，为接口请求地址
-    🟩 params: R类型，为接口请求参数
-    🟩 config: MyAxiosRequestConfig类型，为扩展后 axios 请求配置，包含：url、method、baseURL、headers，params、data、timeout、responseType、ignoreLoading等。重点 💡ignoreLoading?: boolean 扩展字段，接口请求 pending 过程中控制全局 loading 显示与否的开关。如果某些请求是“静默”或低优先级的，全局 loading 会闪烁，影响用户体验。默认 true 不显示页面loading
-    🟩 customizeOpt: CustomizeOpt & { fullResponseData?: Full } 类型，为自定义选项包括：💡autoCancelRequests?: boolean(路由切换时取消上个页面还在 pending 中的请求，默认 true 取消 pending 中的请求)、💡fullResponseData?: boolean(响应数据是否全量交给交互逻辑层，默认 false 非全量)、💡handleBusinessCode?: boolean(是否统一处理接口业务code状态码，默认 true 统一处理)、💡useBodyForDelete?: boolean(delete 请求参数是放在query还是body里面，默认 false 放在query)
-  * 方法返回类型结构
-    🟩 CommonResponse<T>: 如果 fullResponseData = false（默认），返回接口实际数据结构（默认 CommonResponse<T>）
-    🟩 Promise<AxiosResponse>: 如果 fullResponseData = true, 返回完整的 Axios 响应对象，包括：data、status、headers、config、statusText
-*/
-const createService = (method: HttpMethod): Service => {
+/**
+ * 创建指定 HTTP 方法的强类型请求函数。
+ */
+export const createService = (method: HttpMethod): Service => {
   return (options) => {
     const { url, params, config, customizeOpt } = options;
     return request(method, url, params, config, customizeOpt);

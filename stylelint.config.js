@@ -43,7 +43,12 @@ export default {
         ]
       }
     ],
-    'scss/at-rule-no-unknown': true,
+    'scss/at-rule-no-unknown': [
+      true,
+      {
+        ignoreAtRules: ['tailwind', 'apply', 'variants', 'responsive', 'screen']
+      }
+    ],
     // 禁用空文件警告
     'no-empty-source': null,
     // 检查选择器优先级是否从高到低
@@ -83,57 +88,38 @@ export default {
       }
     ],
 
+    // 放行 Vue 3 样式穿透伪类与 v-bind() 动态样式函数
+    'selector-pseudo-class-no-unknown': [
+      true,
+      {
+        ignorePseudoClasses: ['deep', 'global', 'slotted']
+      }
+    ],
+    'selector-pseudo-element-no-unknown': [
+      true,
+      {
+        ignorePseudoElements: ['v-deep', 'v-global', 'v-slotted']
+      }
+    ],
+    'function-no-unknown': [
+      true,
+      {
+        ignoreFunctions: ['v-bind']
+      }
+    ],
+
+    // 限制样式嵌套深度，避免多人协作产生过深选择器链
+    'max-nesting-depth': [
+      4,
+      {
+        ignore: ['blockless-at-rules', 'pseudo-classes']
+      }
+    ],
+
     // 命名规范
     'selector-class-pattern': '^[a-z][a-zA-Z0-9_-]+$', // 小驼峰或 kebab-case
     'selector-max-id': 0,
     'selector-max-type': null,
-
-    // 属性顺序 (大厂常用逻辑顺序)
-    'order/properties-order': [
-      // 布局属性
-      'display',
-      'position',
-      'top',
-      'right',
-      'bottom',
-      'left',
-      'float',
-      'clear',
-      'z-index',
-      // 盒模型
-      'box-sizing',
-      'width',
-      'min-width',
-      'max-width',
-      'height',
-      'min-height',
-      'max-height',
-      'margin',
-      'padding',
-      'border',
-      'border-radius',
-      // 字体/文本
-      'font',
-      'font-size',
-      'font-weight',
-      'line-height',
-      'letter-spacing',
-      'text-align',
-      'text-decoration',
-      'color',
-      // 背景
-      'background',
-      'background-color',
-      'background-image',
-      'background-position',
-      'background-size',
-      'background-repeat',
-      // 其他
-      'opacity',
-      'transition',
-      'transform',
-      'animation'
-    ],
 
     // SCSS 特有
     'scss/dollar-variable-pattern': '^([a-z][a-zA-Z0-9]+|[a-z]+(-[a-z]+)*)$', // 驼峰或 kebab-case
@@ -149,6 +135,6 @@ export default {
     '**/*.yaml',
     'dist/**',
     'node_modules/**',
-    'src/assets/iconfont/'
+    'src/assets/iconfont/**'
   ]
 };

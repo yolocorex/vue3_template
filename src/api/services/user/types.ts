@@ -66,13 +66,40 @@ export interface SendEmailCode {
   };
 }
 
+export interface AuthUserSummary {
+  id: number;
+  username: string;
+}
+
 export interface LoginAction {
   Request: {
     username?: string;
     email?: string;
     password: string;
   };
-  Response: UserProfile;
+  Response: {
+    accessToken: string;
+    expiresIn?: number;
+    user: AuthUserSummary;
+  };
+}
+
+export interface RefreshTokenAction {
+  Response: {
+    accessToken: string;
+    expiresIn?: number;
+    user?: AuthUserSummary;
+  };
+}
+
+export interface CurrentProfileAction {
+  Response: {
+    id: number;
+    username: string;
+    role: string;
+    serverTime: string;
+    tokenPrefix: string;
+  };
 }
 
 export interface ArticleCategory {
@@ -83,12 +110,11 @@ export interface ArticleCategory {
   };
 }
 
+/** 自助更新当前登录用户基础资料（严禁前端透传 userId / role / banned 等鉴权字段，身份由后端登录态解析） */
 export interface UpdateUser {
   Request: {
-    userId: number;
     username?: string;
-    role?: number;
-    banned?: boolean;
+    avatar?: string;
   };
 }
 
@@ -112,7 +138,7 @@ export interface UpdateAvatar {
   Request: FormData;
 }
 
-export interface UpdatePasswrd {
+export interface UpdatePassword {
   Request: {
     oldPassword: string;
     newPassword: string;

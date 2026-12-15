@@ -1,73 +1,47 @@
 export const useLoadingStore = defineStore('loading', () => {
-  /**
-   * 请求中的数量
-   */
+  /** 请求中的并发计数 */
   const activeRequests = ref(0);
 
-  /**
-   * 全局 loading
-   */
-  const globalLoading = ref(false);
+  /** 业务显式手动开启的全局 Loading 标志（与网络请求计数独立，互不覆盖） */
+  const manualLoading = ref(false);
 
-  /**
-   * 是否正在 loading
-   */
-  const isLoading = computed(() => {
-    return globalLoading.value;
-  });
+  /** 全局 loading（任一来源活跃即显示） */
+  const globalLoading = computed(() => manualLoading.value || activeRequests.value > 0);
 
-  /**
-   * 开始 loading
-   */
+  /** 是否正在 loading */
+  const isLoading = computed(() => globalLoading.value);
+
+  /** 开始网络请求 loading */
   const startLoading = () => {
-    activeRequests.value++;
-
-    globalLoading.value = true;
+    activeRequests.value += 1;
   };
 
-  /**
-   * 结束 loading
-   */
+  /** 结束网络请求 loading */
   const stopLoading = () => {
     activeRequests.value = Math.max(0, activeRequests.value - 1);
-
-    if (activeRequests.value === 0) {
-      globalLoading.value = false;
-    }
   };
 
-  /**
-   * 手动显示 loading
-   */
+  /** 手动显示 loading */
   const showLoading = () => {
-    globalLoading.value = true;
+    manualLoading.value = true;
   };
 
-  /**
-   * 手动隐藏 loading
-   */
+  /** 手动隐藏 loading */
   const hideLoading = () => {
-    globalLoading.value = false;
+    manualLoading.value = false;
   };
 
-  /**
-   * 重置 loading
-   */
+  /** 重置全部 loading 状态 */
   const resetLoading = () => {
     activeRequests.value = 0;
-
-    globalLoading.value = false;
+    manualLoading.value = false;
   };
 
   return {
-    // state
     activeRequests,
+    manualLoading,
     globalLoading,
-
-    // getter
     isLoading,
-
-    // actions
     startLoading,
     stopLoading,
     showLoading,

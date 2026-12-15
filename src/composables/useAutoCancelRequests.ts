@@ -1,7 +1,7 @@
-import { cancelRequest } from '.';
+import { cancelRequest } from '@/api/http/cancel';
 
 /**
- * @description: 取消上一个页面的接口请求
+ * 路由切换时自动取消上一个页面仍在 pending 中的请求
  */
 export function useAutoCancelRequests() {
   const route = useRoute();
@@ -9,7 +9,6 @@ export function useAutoCancelRequests() {
   watch(
     () => route.fullPath,
     () => {
-      console.log('取消请求');
       cancelRequest.cancelPendingRequests();
     }
   );

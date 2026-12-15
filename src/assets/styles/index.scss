@@ -1,5 +1,40 @@
-@use './variables.module.scss' as *;
+@use './variables.scss' as *;
+@use './themes.scss' as *;
 
 :root {
   --global-color: #{$globalColor};
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  color: var(--text-primary);
+  background: var(--bg-page);
+}
+
+// View Transitions API 圆形扩散动画：禁用默认淡入淡出，由 GPU 合成新主题图层
+::view-transition-old(root),
+::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation: none;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+  will-change: clip-path;
+}
+
+// 快照捕获与扩散期间瞬时冻结局部 CSS transition，消除中间半混合帧与多余重绘
+html.theme-transitioning *,
+html.theme-transitioning *::before,
+html.theme-transitioning *::after {
+  transition: none !important;
 }

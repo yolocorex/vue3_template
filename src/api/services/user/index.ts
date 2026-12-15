@@ -4,12 +4,13 @@ import type {
   ResetPassword,
   SendEmailCode,
   LoginAction,
+  CurrentProfileAction,
   AppInitResponse,
   ArticleCategory,
   UpdateUser,
   GetUsers,
   UpdateAvatar,
-  UpdatePasswrd,
+  UpdatePassword,
   UpdateEmail
 } from './types';
 
@@ -21,24 +22,51 @@ export const getAppInitData = () =>
     customizeOpt: { autoCancelRequests: false }
   });
 
-// 注册
+// 注册（withCredentials 允许服务端在注册即登录场景下发 HttpOnly Refresh Cookie）
 export const register = (params: RegisterAction['Request']) =>
-  http.post<RegisterAction['Response']>({ url: '/auth/register', params });
+  http.post<RegisterAction['Response']>({
+    url: '/auth/register',
+    params,
+    config: { withCredentials: true, skipAuthRefresh: true }
+  });
 
 // 发送邮箱验证码
 export const sendEmailCode = (params: SendEmailCode['Request']) =>
-  http.post({ url: '/auth/sendEmailCode', params });
+  http.post({ url: '/auth/sendEmailCode', params, config: { skipAuthRefresh: true } });
 
 // 重置密码
 export const resetPassword = (params: ResetPassword['Request']) =>
-  http.post({ url: '/auth/reset', params });
+  http.post({ url: '/auth/reset', params, config: { skipAuthRefresh: true } });
 
-// 登录
+// 登录（短效 accessToken 在响应体返回，长效 refresh_token 由后端通过 HttpOnly Cookie 下发）
 export const login = (params: LoginAction['Request']) =>
-  http.post<LoginAction['Response']>({ url: '/auth/login', params });
+  http.post<LoginAction['Response']>({
+    url: '/auth/login',
+    params,
+    config: { withCredentials: true, skipAuthRefresh: true }
+  });
 
-// 退出登录
-export const logout = () => http.post({ url: '/user/logout' });
+// 退出登录（需携带 Cookie 以便后端吊销服务端会话并清除 HttpOnly Refresh Cookie）
+export const logout = () =>
+  http.post({
+    url: '/auth/logout',
+    config: { withCredentials: true, skipAuthRefresh: true, silentError: true }
+  });
+
+// 获取当前登录用户信息（受保护接口示例，用于验证 Bearer 鉴权与并发 401 无感刷新）
+export const getCurrentProfile = () =>
+  http.get<CurrentProfileAction['Response']>({ url: '/user/profile' });
+
+// 获取个人概览统计（与 getCurrentProfile 搭配演示并发 401 单飞刷新）
+export const getProfileStats = () =>
+  http.get<CurrentProfileAction['Response']>({ url: '/user/profile-stats' });
+
+// 仅开发期 Mock 演示用：手动令服务端当前 Access Token 立即失效，保留 HttpOnly Refresh Cookie
+export const mockExpireAccessToken = () =>
+  http.post({
+    url: '/auth/mock-expire',
+    config: { withCredentials: true, skipAuthRefresh: true }
+  });
 
 // 修改用户头像
 export const updateAvatar = (params: UpdateAvatar['Request']) =>
@@ -49,7 +77,7 @@ export const updateUser = (params: UpdateUser['Request']) =>
   http.put({ url: '/user/profile', params });
 
 // 修改密码
-export const updatePasswrd = (params: UpdatePasswrd['Request']) =>
+export const updatePassword = (params: UpdatePassword['Request']) =>
   http.put({ url: '/user/password', params });
 
 // 更换邮箱

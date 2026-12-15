@@ -1,124 +1,115 @@
-import { WebSocketManager } from '@/api/websocket/manager';
-import { WebSocketSingleton } from '@/api/websocket/singleton';
-
 /**
- * WebSocket 业务状态管理（Pinia）
+ * @module store/websocket
+ * @description WebSocket 业务连接态管理 Store（Pinia Setup Store）。
  *
- * 职责：
- * 1. 管理连接状态
- * 2. 提供业务方法（connect/disconnect）
- * 3. 给组件提供统一接口
+ * 关键设计：
+ * 1. 使用 `shallowRef` 保存 `WebSocketManager` 类实例，避免 Vue 深层 Proxy 代理原生 Socket；
+ * 2. 连接状态由底层状态机 `onStateChange` 真实驱动，`connected` 作为派生只读计算属性保持兼容；
+ * 3. 提供 `syncToken()` 供 HTTP 刷新适配器在令牌轮换后平滑续期。
  */
+
+import type { WSConnectionState, WebSocketManager } from '@/api/websocket';
+import { WebSocketSingleton } from '@/api/websocket';
+
 export const useWebSocketStore = defineStore('websocket', () => {
-  /**
-   * WebSocket 实例（来自 Singleton）
-   */
-  const socket = ref<WebSocketManager | null>(null);
+  /** 底层 WebSocketManager 实例（浅响应，严禁改用深度 ref） */
+  const socket = shallowRef<WebSocketManager | null>(null);
 
-  /**
-   * 是否已连接
-   */
-  const connected = ref(false);
+  /** 真实连接有限状态机状态 */
+  const connectionState = ref<WSConnectionState>('idle');
 
-  /**
-   * 当前用户ID
-   */
+  /** 当前连接绑定的用户 ID */
   const userId = ref<string | null>(null);
 
-  /**
-   * 当前 token
-   */
+  /** 当前连接使用的短效访问令牌（仅存内存） */
   const token = ref<string | null>(null);
 
-  /**
-   * =========================
-   * 建立连接
-   * =========================
-   * 只负责“调用 Singleton”
-   */
-  const connect = (uid?: string, tk?: string) => {
-    /**
-     * 未登录不连接
-     */
-    if (!uid || !tk) return;
+  /** 派生状态：当前是否已处于可用连接态 */
+  const connected = computed(() => connectionState.value === 'open');
 
-    /**
-     * 防止重复连接（性能优化）
-     */
-    if (connected.value && userId.value === uid && token.value === tk) {
-      return;
-    }
+  /** 派生状态：是否具备建立连接的前置凭据 */
+  const isReady = computed(() => Boolean(userId.value && token.value));
 
-    /**
-     * 保存当前用户状态
-     */
-    userId.value = uid;
-    token.value = tk;
-
-    /**
-     * 从 Singleton 获取 WebSocket
-     */
-    socket.value = WebSocketSingleton.getInstance(uid, tk);
-
-    connected.value = true;
+  const handleStateChange = (nextState: WSConnectionState) => {
+    connectionState.value = nextState;
   };
 
   /**
-   * =========================
-   * 主动断开连接（登出）
-   * =========================
+   * 按用户凭据建立或复用全局 WebSocket 连接。
+   *
+   * @param uid - 用户 ID
+   * @param tk - 短效 Access Token
+   */
+  const connect = (uid?: string, tk?: string) => {
+    if (!uid || !tk) return;
+
+    if (
+      socket.value &&
+      userId.value === uid &&
+      token.value === tk &&
+      socket.value.connectionState !== 'closed'
+    ) {
+      return;
+    }
+
+    userId.value = uid;
+    token.value = tk;
+
+    socket.value = WebSocketSingleton.getInstance(uid, tk, {
+      onStateChange: handleStateChange
+    });
+    connectionState.value = socket.value?.connectionState ?? 'idle';
+  };
+
+  /**
+   * 配合 HTTP 401 静默刷新平滑同步新 Access Token（不中断已有 TCP 长连接）。
+   *
+   * @param newToken - 刷新后的新 Access Token
+   */
+  const syncToken = (newToken: string) => {
+    if (!socket.value || !newToken) return;
+    token.value = newToken;
+    WebSocketSingleton.updateToken(newToken);
+  };
+
+  /**
+   * 主动断开并销毁连接（登出或登录态失效时调用）。
    */
   const disconnect = () => {
-    /**
-     * 销毁底层连接
-     */
     WebSocketSingleton.destroy();
-
-    /**
-     * 清理 store 状态
-     */
     socket.value = null;
-    connected.value = false;
+    connectionState.value = 'closed';
     userId.value = null;
     token.value = null;
   };
 
   /**
-   * =========================
-   * 重连机制（可选）
-   * =========================
+   * 强制重建底层连接（用于异常恢复场景）。
    */
   const reconnect = () => {
     if (!userId.value || !token.value) return;
 
     WebSocketSingleton.destroy();
-
-    socket.value = WebSocketSingleton.getInstance(userId.value, token.value);
-
-    connected.value = true;
+    connectionState.value = 'reconnecting';
+    socket.value = WebSocketSingleton.getInstance(userId.value, token.value, {
+      onStateChange: handleStateChange
+    });
   };
-
-  /**
-   * =========================
-   * 是否已登录 + 可连接
-   * =========================
-   */
-  const isReady = computed(() => {
-    return !!userId.value && !!token.value;
-  });
 
   return {
     // state
     socket,
-    connected,
+    connectionState,
     userId,
     token,
 
     // getters
+    connected,
     isReady,
 
     // actions
     connect,
+    syncToken,
     disconnect,
     reconnect
   };

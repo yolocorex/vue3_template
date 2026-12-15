@@ -5,6 +5,25 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>vue3_template</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('vue3_template_theme_v1');
+          var mode =
+            saved === 'dark' || saved === 'light'
+              ? saved
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          var root = document.documentElement;
+          root.dataset.theme = mode;
+          root.classList.toggle('dark', mode === 'dark');
+          root.style.colorScheme = mode;
+        } catch (e) {
+          // 忽略无痕模式或受限存储环境
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>
